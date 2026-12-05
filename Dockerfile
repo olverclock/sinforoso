@@ -25,13 +25,13 @@ ENV NODE_ENV=production \
 
 # ffmpeg atual do Debian (no lugar do binário 4.1 do npm), certificados e fuso horário.
 # Motor de documentos (tudo local): qpdf, Ghostscript, Poppler, Tesseract (português + inglês) e
-# LibreOffice sem interface (Writer e Calc). Reconstrua a imagem com frequência para receber as
+# LibreOffice sem interface (Writer, Calc e Impress: textos, planilhas e apresentações). Reconstrua a imagem com frequência para receber as
 # correções de segurança do Debian (ver docs/DOCUMENTOS.md).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata python3 \
       qpdf ghostscript poppler-utils \
       tesseract-ocr tesseract-ocr-por tesseract-ocr-eng \
-      libreoffice-writer-nogui libreoffice-calc-nogui fonts-dejavu-core fonts-liberation \
+      libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui fonts-dejavu-core fonts-liberation \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

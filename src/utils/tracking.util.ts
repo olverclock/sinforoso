@@ -86,11 +86,36 @@ export function parseTrackingPayload(payload: unknown, code: string): TrackResul
     }
 }
 
+/** Falha passageira (vale tentar de novo): sem resposta, tempo esgotado, 5xx ou serviço indisponível. */
+function isTransient(err: unknown): boolean {
+    if (!axios.isAxiosError(err)) return false
+    const status = err.response?.status ?? 0
+    const code = (err.response?.data as { code?: string } | undefined)?.code ?? ''
+    return !err.response || status >= 500 || ['unavailable', 'deadline_exceeded', 'internal', 'aborted'].includes(code)
+}
+
+/** Motivo real da falha para o log (nunca a chave), para não ficar só no "não respondeu". */
+function describeFailure(err: unknown): string {
+    if (!axios.isAxiosError(err)) return `[RASTREIO] falha: ${err instanceof Error ? err.message : String(err)}`
+    const status = err.response?.status ?? 0
+    const body = err.response?.data as { code?: string, message?: string } | undefined
+    return `[RASTREIO] API respondeu HTTP ${status || 'sem resposta'}${body?.code ? ` · ${body.code}` : ''}${body?.message ? ` · ${body.message}` : ''}${!err.response ? ` · ${err.code ?? err.message}` : ''}`
+}
+
 function apiError(err: unknown): TrackingError {
     if (!axios.isAxiosError(err)) return new TrackingError("Não foi possível consultar o rastreio agora.")
     const status = err.response?.status ?? 0
     const body = err.response?.data as { code?: string, message?: string } | undefined
-    const code = body?.code ?? ''
+    console.log(describeFailure(err))
+    const known = knownApiError(status, body?.code ?? '', body?.message)
+    if (known) return known
+    if (!err.response) return new TrackingError("O serviço de rastreio não respondeu a tempo (sem conexão ou tempo esgotado). Tente de novo em instantes.")
+    // Erro que o bot ainda não conhece: mostra o que a API disse, em vez de uma mensagem genérica
+    return new TrackingError(`O serviço de rastreio recusou a consulta${body?.message ? `: ${body.message}` : body?.code ? ` (${body.code})` : ` (HTTP ${status})`}.`)
+}
+
+/** Erros conhecidos da API (status HTTP ou código do protocolo Connect). */
+function knownApiError(status: number, code: string, message?: string): TrackingError | null {
     if (status === 401 || status === 403 || code === 'unauthenticated' || code === 'permission_denied') {
         return new TrackingError("A chave da API de rastreio é inválida ou foi desativada (RASTREIO_API_KEY).")
     }
@@ -98,20 +123,31 @@ function apiError(err: unknown): TrackingError {
         return new TrackingError("Acabaram as consultas de rastreio deste mês. Tente de novo no mês que vem.")
     }
     if (status === 404 || code === 'not_found') return new TrackingError("Objeto não encontrado nos Correios (pode levar até 24 h para aparecer depois da postagem).")
-    if (code === 'invalid_argument') return new TrackingError(body?.message ? `Código recusado pela API: ${body.message}` : "Código recusado pela API.")
-    return new TrackingError("O serviço de rastreio não respondeu. Tente de novo em instantes.")
+    if (code === 'invalid_argument') return new TrackingError(message ? `Código recusado pela API: ${message}` : "Código recusado pela API.")
+    if (code === 'failed_precondition') {
+        return new TrackingError(`A conta da API de rastreio ainda não está liberada${message ? ` (${message})` : ''}. No Site Rastreio, a cota grátis só vale depois da validação da conta.`)
+    }
+    if (status >= 500 || ['unavailable', 'deadline_exceeded', 'internal', 'aborted'].includes(code)) {
+        return new TrackingError("O serviço de rastreio (ou os Correios) está instável agora. Tente de novo em alguns minutos.")
+    }
+    return null
 }
 
 export async function fetchTracking(code: string, carrier = 'CARRIER_CORREIOS', key = trackingApiKey()): Promise<TrackResult> {
     if (!key) throw new TrackingError("API de rastreio não configurada.")
     let data: { carrier?: string, payload?: unknown }
+    const request = async () => (await axios.post(TRACK_URL, { code, carrier }, {
+        headers: { 'Content-Type': 'application/json', 'Connect-Protocol-Version': '1', Authorization: `Apikey ${key}` },
+        timeout: HTTP_TIMEOUT.api,
+    })).data
     try {
-        data = (await axios.post(TRACK_URL, { code, carrier }, {
-            headers: { 'Content-Type': 'application/json', Authorization: `Apikey ${key}` },
-            timeout: HTTP_TIMEOUT.api,
-        })).data
+        data = await request()
     } catch (err) {
-        throw apiError(err)
+        if (!isTransient(err)) throw apiError(err)
+        // Falha passageira: registra e tenta de novo após 2 s antes de desistir
+        console.log(`${describeFailure(err)} · tentando de novo`)
+        await new Promise(resolve => setTimeout(resolve, 2000))
+        try { data = await request() } catch (retryErr) { throw apiError(retryErr) }
     }
     if (process.env.DEBUG_RASTREIO === '1') console.log('[RASTREIO] resposta da API:', JSON.stringify(data).slice(0, 4000))
     return parseTrackingPayload(data?.payload ?? data, code)

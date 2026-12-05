@@ -147,6 +147,7 @@ ${item(`${prefix}ocr`, "Lê o texto de imagem ou PDF escaneado")}
 ${item(`${prefix}ocrpdf`, "Qualquer arquivo em PDF pesquisável (OCR)")}
 ${item(`${prefix}topdf`, "DOCX, DOC, TXT, imagem ou texto em PDF")}
 ${item(`${prefix}pdfdocx`, "PDF em DOCX com texto editável")}
+${item(`${prefix}renomear`, "Novo nome - Muda o nome de um PDF ou documento")}
 ${item(`${prefix}upload`, "Gera link para baixar um arquivo (storage.to)")}
 ${SIDE}
 ${section(`⏰ LEMBRETES E ENQUETES`)}

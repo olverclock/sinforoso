@@ -339,7 +339,10 @@ export async function replyFileFromBuffer(client: WASocket, chatId: string, type
 
 /** Envia um documento (PDF, DOCX, TXT...) a partir de um buffer, respondendo a mensagem. */
 export async function replyDocumentFromBuffer(client: WASocket, chatId: string, buffer: Buffer, fileName: string, mimetype: string, caption: string, quoted: WAMessage, options?: MessageOptions) {
-    return client.sendMessage(chatId, { document: buffer, fileName, mimetype, caption }, { quoted, ephemeralExpiration: options?.expiration })
+    const sent = await client.sendMessage(chatId, { document: buffer, fileName, mimetype, caption }, { quoted, ephemeralExpiration: options?.expiration })
+    // Responder o arquivo que o próprio bot gerou (ex.: !pdf renomear no PDF do !ocrpdf) mantém o nome
+    rememberDocumentName(sent?.key?.id, fileName)
+    return sent
 }
 
 export async function replyWithMentions(client: WASocket, chatId: string, text: string, mentions: string[], quoted: WAMessage, options?: MessageOptions) {
@@ -436,10 +439,38 @@ function extractMedia(content: unknown): NonNullable<Message['media']> | undefin
     return { mimetype, url, seconds: seconds || undefined, file_length }
 }
 
+/*
+ * Nome dos documentos recebidos, pelo id da mensagem. A cópia da mensagem que vem na CITAÇÃO
+ * (responder um arquivo) pode chegar sem o fileName, dependendo do aparelho de quem responde; aí
+ * os arquivos gerados (!ocrpdf, !topdf, !pdf...) perdiam o nome original e saíam com o nome padrão.
+ */
+const DOCUMENT_NAMES = new Map<string, string>()
+const DOCUMENT_NAMES_MAX = 2000
+
+export function rememberDocumentName(messageId: string | null | undefined, fileName: string | null | undefined) {
+    if (!messageId || !fileName) return
+    DOCUMENT_NAMES.delete(messageId)
+    DOCUMENT_NAMES.set(messageId, fileName)
+    if (DOCUMENT_NAMES.size > DOCUMENT_NAMES_MAX) DOCUMENT_NAMES.delete(DOCUMENT_NAMES.keys().next().value as string)
+}
+
+export function recallDocumentName(messageId: string | null | undefined): string | undefined {
+    return messageId ? DOCUMENT_NAMES.get(messageId) : undefined
+}
+
+/** Documento citado sem nome: usa o nome guardado quando ele chegou ou, se não houver, o título. */
+function fillQuotedDocumentName(quotedMessage: proto.IMessage, stanzaId: string | undefined) {
+    const document = quotedMessage.documentMessage
+    if (!document || document.fileName) return
+    const name = recallDocumentName(stanzaId) ?? (document.title || undefined)
+    if (name) document.fileName = name
+}
+
 /** Monta Message.quotedMessage; undefined quando a citação é inválida (mensagem descartada). */
 function formatQuotedMessage(contextInfo: proto.IContextInfo | undefined, chatId: string, hostId: string): NonNullable<Message['quotedMessage']> | undefined {
     const quotedMessage = unwrapCaptionedDocument(contextInfo?.quotedMessage)
     if (!contextInfo || !quotedMessage) return
+    fillQuotedDocumentName(quotedMessage, contextInfo.stanzaId ?? undefined)
 
     const typeQuoted = getContentType(quotedMessage)
     const quotedStanzaId = contextInfo.stanzaId ?? undefined
@@ -593,6 +624,7 @@ export async function formatWAMessage(m: WAMessage, group: Group | null, hostId:
     const content = type ? waContent[type] : undefined
     if (!type || !isAllowedType(type) || !content) return
 
+    rememberDocumentName(m.key.id, waContent.documentMessage?.fileName)
     const botAdmins = await lookups.getBotAdmins()
     const contextInfo = getMessageField<proto.IContextInfo>(content, "contextInfo")
     learnIdentities(m.key, hostId)

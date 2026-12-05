@@ -21,6 +21,8 @@ const OFFICE_MIMES: Record<string, string> = {
     'application/vnd.ms-excel': 'xls',
     'application/vnd.oasis.opendocument.spreadsheet': 'ods',
     'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
+    'application/vnd.oasis.opendocument.presentation': 'odp',
+    'application/vnd.ms-powerpoint': 'ppt',
     'application/rtf': 'rtf',
 }
 const IMAGE_MIMES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' }
@@ -47,7 +49,19 @@ export async function detectFile(buffer: Buffer): Promise<DetectedFile> {
     if (type && OFFICE_MIMES[type.mime]) return { kind: 'office', ext: OFFICE_MIMES[type.mime], mime: type.mime }
     if (!type && buffer.subarray(0, 5).toString('latin1') === '{\\rtf') return { kind: 'office', ext: 'rtf', mime: 'application/rtf' }
     if (!type && looksLikeText(buffer)) return { kind: 'text', ext: 'txt', mime: 'text/plain' }
-    throw new DocumentToolError("Formato não suportado. Envie PDF, imagem (JPG/PNG/WEBP), DOCX/DOC/ODT/RTF/XLSX ou TXT.")
+    throw new DocumentToolError("Formato não suportado. Envie PDF, imagem (JPG/PNG/WEBP), DOCX/DOC/ODT/RTF, XLSX, PPTX/ODP ou TXT.")
+}
+
+/**
+ * Só o tipo do arquivo pelo conteúdo (sem limites de tamanho nem validação de processamento), para
+ * operações que não abrem o arquivo, como renomear. undefined quando o tipo não é reconhecido.
+ */
+export async function sniffFileType(buffer: Buffer): Promise<{ ext: string, mime: string } | undefined> {
+    const type = await fileTypeFromBuffer(buffer)
+    if (type) return { ext: type.ext, mime: type.mime }
+    if (buffer.subarray(0, 5).toString('latin1') === '{\\rtf') return { ext: 'rtf', mime: 'application/rtf' }
+    if (buffer.length && looksLikeText(buffer)) return { ext: 'txt', mime: 'text/plain' }
+    return undefined
 }
 
 /** Rejeita imagens gigantes (bomba de descompressão) antes de qualquer processamento. */

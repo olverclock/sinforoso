@@ -11,7 +11,7 @@ import { DetectedFile, parsePageRange } from "./validate.util.js"
  * - compressão com Ghostscript (-dSAFER), só quando o usuário pede;
  * - texto e imagens com Poppler (pdftotext, pdftoppm, pdfinfo);
  * - OCR com Tesseract (português + inglês) sobre páginas renderizadas pelo Poppler;
- * - DOCX/DOC/ODT/RTF/XLSX/TXT → PDF com LibreOffice headless (perfil isolado por trabalho).
+ * - DOCX/DOC/ODT/RTF/XLSX/PPTX/ODP/TXT → PDF com LibreOffice headless (perfil isolado por trabalho).
  */
 
 export type CompressProfile = 'alta' | 'media' | 'baixa'
@@ -354,11 +354,18 @@ async function soffice(dir: string, input: string, target: string, filter?: stri
     await runTool('soffice', [`-env:UserInstallation=file://${toolPath(profile)}`, '--headless', '--norestore', '--nologo', '--nodefault', '--nolockcheck',
         ...(filter ? [`--infilter=${filter}`] : []), '--convert-to', target, '--outdir', toolPath(outDir), toolPath(input)], { cwd: dir, timeoutMs: Math.max(DOC_LIMITS.timeoutMs, 240_000) })
     const produced = fs.readdirSync(outDir)[0]
-    if (!produced) throw new DocumentToolError("A conversão não gerou arquivo.")
+    if (!produced) {
+        // O LibreOffice termina "com sucesso" sem gerar nada quando falta o módulo daquele tipo
+        // (apresentações precisam do Impress) ou quando o arquivo está corrompido/protegido
+        const presentation = /\.(pptx?|odp)$/i.test(input)
+        throw new DocumentToolError(presentation
+            ? "Não consegui converter a apresentação. Confira se o arquivo abre normalmente; se abrir, o servidor precisa do LibreOffice Impress (atualize a imagem do bot com docker compose up -d --build)."
+            : "A conversão não gerou arquivo. Confira se o documento abre normalmente e não está protegido por senha.")
+    }
     return path.join(outDir, produced)
 }
 
-/** DOCX, DOC, ODT, RTF, XLSX, PPTX ou TXT → PDF. */
+/** DOCX, DOC, ODT, RTF, XLSX, PPTX, ODP ou TXT → PDF. */
 export async function officeToPdf(file: Buffer, detected: DetectedFile): Promise<Buffer> {
     if (detected.kind !== 'office' && detected.kind !== 'text') throw new DocumentToolError("Esse tipo de arquivo não é um documento de escritório.")
     return withWorkdir(async dir => {

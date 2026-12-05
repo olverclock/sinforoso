@@ -387,6 +387,11 @@ const utilityCommands = {
         msgs: documentTexts.ocrpdf.msgs,
         function: documentFunctions.ocrpdfCommand
     },
+    renomear: {
+        guide: documentTexts.renomear.guide,
+        msgs: documentTexts.renomear.msgs,
+        function: documentFunctions.renomearCommand
+    },
     pdfdocx: {
         guide: documentTexts.pdfdocx.guide,
         msgs: documentTexts.pdfdocx.msgs,

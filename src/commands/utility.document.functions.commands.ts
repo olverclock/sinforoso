@@ -5,7 +5,7 @@ import { Message } from "../interfaces/message.interface.js"
 import { buildText } from "../utils/general.util.js"
 import * as waUtil from "../utils/whatsapp.util.js"
 import * as doc from "../utils/document/pdf.util.js"
-import { detectFile, DetectedFile } from "../utils/document/validate.util.js"
+import { detectFile, DetectedFile, sniffFileType } from "../utils/document/validate.util.js"
 import { DOC_LIMITS, DocumentToolError } from "../utils/document/tools.util.js"
 import { documentQueue } from "../utils/document/queue.util.js"
 import { addToSession, getSession, sessionKey, SessionKind, startSession, takeSession } from "../utils/document/session.util.js"
@@ -34,6 +34,14 @@ export function originalBaseName(message: Message): string | undefined {
     const base = [...name.replace(/\.[^./\\]{1,8}$/, '')].filter(c => c.charCodeAt(0) >= 32).join('')
         .replace(/[\\/:*?"<>|]/g, '_').trim().slice(0, 120)
     return base || undefined
+}
+
+/** Nome digitado pelo usuário, limpo para servir de nome de arquivo (sem extensão). */
+export function cleanFileName(text: string, ext?: string): string | undefined {
+    let name = [...text].filter(c => c.charCodeAt(0) >= 32).join('').replace(/[\\/:*?"<>|]/g, '_').replace(/\s+/g, ' ').trim()
+    if (ext) name = name.replace(new RegExp(`\\.${ext}$`, 'i'), '').trim()
+    name = name.replace(/^\.+/, '').slice(0, 120).trim()
+    return name || undefined
 }
 
 /** Nome do arquivo gerado: o nome original (com um complemento) ou o nome padrão. */
@@ -70,6 +78,10 @@ export async function inputFile(message: Message): Promise<{ buffer: Buffer, det
 /** Coloca o trabalho na fila do motor e avisa o usuário (espera ou posição na fila). */
 async function queued<T>(client: WASocket, message: Message, work: () => Promise<T>): Promise<T> {
     const job = documentQueue.enqueue(sessionKey(message.chat_id, message.sender), work)
+    // O trabalho pode falhar ANTES de o aviso abaixo terminar de ser enviado (ex.: arquivo inválido):
+    // sem este tratamento antecipado a falha virava rejeição não tratada e derrubava o processo.
+    // O erro continua chegando ao usuário pelo "return job.result" abaixo.
+    job.result.catch(() => undefined)
     await reply(client, message, job.position > 0 ? buildText(t.pdf.msgs.queued, job.position + 1) : t.pdf.msgs.wait)
     return job.result
 }
@@ -151,9 +163,11 @@ const PDF_ACTIONS: Record<string, PdfAction> = {
         const pdf = await requirePdf(message)
         await sendDoc(client, message, await queued(client, message, () => doc.unlockPdf(pdf, args[0])), outputName(message, 'sem-senha.pdf', 'pdf', ' (sem senha)'), PDF_MIME, t.pdf.msgs.done)
     },
+    renomear: async (client, message, args) => renameFlow(client, message, args),
+    nome: async (client, message, args) => renameFlow(client, message, args),
     juntar: async (client, message) => openSession(client, message, 'merge'),
     fotos: async (client, message) => openSession(client, message, 'images'),
-    pronto: async (client, message) => finishSession(client, message),
+    pronto: async (client, message, args) => finishSession(client, message, args),
     cancelar: async (client, message) => {
         const key = sessionKey(message.chat_id, message.sender)
         const had = Boolean(takeSession(key)) || documentQueue.cancel(key)
@@ -171,14 +185,59 @@ async function openSession(client: WASocket, message: Message, kind: SessionKind
     await reply(client, message, buildText(kind === 'merge' ? t.pdf.msgs.session_merge : t.pdf.msgs.session_images))
 }
 
-async function finishSession(client: WASocket, message: Message) {
-    const session = takeSession(sessionKey(message.chat_id, message.sender))
+/**
+ * Espera os arquivos da coleta que ainda estão baixando. Vários PDFs encaminhados de uma vez são
+ * baixados um por um em segundo plano; o "pronto" chegava antes de terminarem e a coleta parecia
+ * vazia ("Envie pelo menos 2 arquivo(s)"), e os PDFs que terminavam depois eram perdidos.
+ */
+async function collectionsSettled(key: string) {
+    let last: Promise<unknown> | undefined
+    for (let pending = collectChains.get(key); pending && pending !== last; pending = collectChains.get(key)) {
+        last = pending
+        await pending.catch(() => undefined)
+    }
+}
+
+async function finishSession(client: WASocket, message: Message, args: string[] = []) {
+    const key = sessionKey(message.chat_id, message.sender)
+    await collectionsSettled(key)
+    const session = takeSession(key)
     if (!session) throw new DocumentToolError(buildText(t.pdf.msgs.session_none))
     const min = session.kind === 'merge' ? 2 : 1
     if (session.files.length < min) throw new DocumentToolError(buildText(t.pdf.msgs.session_few, min))
     const files = session.files
     const result = await queued(client, message, () => session.kind === 'merge' ? doc.mergePdfs(files) : doc.imagesToPdf(files))
-    await sendDoc(client, message, result, session.kind === 'merge' ? 'juntado.pdf' : 'imagens.pdf', PDF_MIME, t.pdf.msgs.done)
+    // "!pdf pronto Nome do arquivo" escolhe o nome do PDF final
+    const chosen = cleanFileName(args.join(' '), 'pdf')
+    const fileName = chosen ? `${chosen}.pdf` : (session.kind === 'merge' ? 'juntado.pdf' : 'imagens.pdf')
+    await sendDoc(client, message, result, fileName, PDF_MIME, buildText(t.pdf.msgs.merged, files.length))
+}
+
+/** Renomear não abre o arquivo: aceita arquivos maiores que as ferramentas que processam o PDF. */
+const RENAME_MAX_BYTES = Number(process.env.RENAME_MAX_MB ?? 100) * 1024 * 1024
+
+/** Extensão e tipo do arquivo a renomear: pelo conteúdo; se desconhecido, pelo nome e tipo originais. */
+async function renameType(buffer: Buffer, source: { media?: { mimetype: string }, wa_message: WAMessage }) {
+    const sniffed = await sniffFileType(buffer)
+    if (sniffed) return sniffed
+    const original = waUtil.unwrapCaptionedDocument(source.wa_message.message)?.documentMessage?.fileName ?? ''
+    const ext = /\.([a-z0-9]{1,8})$/i.exec(original)?.[1]?.toLowerCase() ?? 'bin'
+    return { ext, mime: source.media?.mimetype || 'application/octet-stream' }
+}
+
+/** Reenvia qualquer PDF (ou documento) respondido com outro nome; o conteúdo não muda. */
+async function renameFlow(client: WASocket, message: Message, args: string[]) {
+    const source = message.quotedMessage?.isMedia ? message.quotedMessage : (message.isMedia ? message : undefined)
+    if (!source) throw new DocumentToolError(buildText(t.renomear.msgs.error_need_file))
+    if (!cleanFileName(args.join(' '))) throw new DocumentToolError(buildText(t.renomear.msgs.error_need_name))
+    if (Number(source.media?.file_length ?? 0) > RENAME_MAX_BYTES) {
+        throw new DocumentToolError(`O arquivo passa do limite de ${Math.round(RENAME_MAX_BYTES / 1024 / 1024)} MB para renomear.`)
+    }
+    const buffer = await downloadMediaMessage(source.wa_message, "buffer", {})
+    if (!buffer.length) throw new DocumentToolError("O arquivo está vazio.")
+    const type = await renameType(buffer, source)
+    const fileName = `${cleanFileName(args.join(' '), type.ext)}.${type.ext}`
+    await sendDoc(client, message, buffer, fileName, type.mime, buildText(t.renomear.msgs.done, fileName))
 }
 
 /**
@@ -199,7 +258,10 @@ export function collectSessionFile(client: WASocket, message: Message): Promise<
 
 async function collectOne(client: WASocket, message: Message, key: string): Promise<boolean> {
     const session = getSession(key)
-    if (!session || !message.isMedia || message.isBotMessage) return false
+    // Arquivos enviados ou ENCAMINHADOS do celular com o número do próprio bot também entram (antes
+    // eram descartados em silêncio). O que o bot envia por conta própria chega como "append" e já é
+    // ignorado antes de chegar aqui (message-received só trata "notify").
+    if (!session || !message.isMedia) return false
     if (Number(message.media?.file_length ?? 0) > DOC_LIMITS.maxInputBytes) throw new DocumentToolError("Arquivo grande demais para a coleta.")
     const buffer = await downloadMediaMessage(message.wa_message, "buffer", {})
     const detected = await detectFile(buffer)
@@ -248,7 +310,7 @@ export async function topdfCommand(client: WASocket, _botInfo: Bot, message: Mes
     await sendDoc(client, message, pdf, outputName(message, 'documento.pdf', 'pdf'), PDF_MIME, t.pdf.msgs.done)
 }
 
-/** Qualquer arquivo (PDF escaneado, imagem, DOCX, DOC, TXT...) → PDF pesquisável com OCR. */
+/** Qualquer arquivo (PDF escaneado, imagem, DOCX, DOC, PPTX, TXT...) → PDF pesquisável com OCR. */
 async function ocrpdfFlow(client: WASocket, message: Message) {
     const file = await inputFile(message)
     if (!file) throw new DocumentToolError(buildText(t.ocrpdf.msgs.error_need_file))
@@ -261,11 +323,16 @@ async function ocrpdfFlow(client: WASocket, message: Message) {
     const caption = result.ocrPages
         ? buildText(t.ocrpdf.msgs.done, result.ocrPages, result.pages)
         : buildText(t.ocrpdf.msgs.done_no_ocr, result.pages)
-    await sendDoc(client, message, result.pdf, outputName(message, 'documento-ocr.pdf', 'pdf', result.ocrPages ? ' (OCR)' : ''), PDF_MIME, caption)
+    // Mesmo nome do arquivo original (só a extensão vira .pdf)
+    await sendDoc(client, message, result.pdf, outputName(message, 'documento-ocr.pdf', 'pdf'), PDF_MIME, caption)
 }
 
 export async function ocrpdfCommand(client: WASocket, _botInfo: Bot, message: Message, _group?: Group) {
     await ocrpdfFlow(client, message)
+}
+
+export async function renomearCommand(client: WASocket, _botInfo: Bot, message: Message, _group?: Group) {
+    await renameFlow(client, message, message.args)
 }
 
 export async function pdfdocxCommand(client: WASocket, _botInfo: Bot, message: Message, _group?: Group) {

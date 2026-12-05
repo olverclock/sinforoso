@@ -20,12 +20,23 @@ export const documentTexts = {
             `Ex: *{$p}pdf pesquisavel* - OCR: transforma PDF escaneado em PDF pesquisável.\n` +
             `Ex: *{$p}pdf ocr* - Igual ao *{$p}ocrpdf*: qualquer arquivo em PDF pesquisável.\n` +
             `Ex: *{$p}pdf proteger* senha - Coloca senha (AES-256).\n` +
-            `Ex: *{$p}pdf desproteger* senha - Tira a senha (precisa saber a senha).\n\n` +
+            `Ex: *{$p}pdf desproteger* senha - Tira a senha (precisa saber a senha).\n` +
+            `Ex: *{$p}pdf renomear* Novo nome - Reenvia qualquer PDF com outro nome, sem mexer no conteúdo (também: *{$p}pdf nome* Novo nome ou *{$p}renomear* Novo nome).\n\n` +
             `*Vários arquivos:*\n` +
-            `Ex: *{$p}pdf juntar* - Depois envie os PDFs, um por mensagem, e finalize com *{$p}pdf pronto*.\n` +
+            `Ex: *{$p}pdf juntar* - Depois envie (ou encaminhe) os PDFs e finalize com *{$p}pdf pronto*.\n` +
+            `Ex: *{$p}pdf pronto* Nome do arquivo - Finaliza e já dá nome ao PDF final.\n` +
             `Ex: *{$p}pdf fotos* - Depois envie as imagens e finalize com *{$p}pdf pronto*: vira um PDF.\n` +
-            `Ex: *{$p}pdf cancelar* - Cancela a coleta.\n\n` +
-            `*Limites*: 25 MB por arquivo, 200 páginas (30 no OCR). *Obs*: use *proteger/desproteger* no privado para não expor a senha.\n` + privacy,
+            `Ex: *{$p}pdf cancelar* - Cancela a coleta (ou o documento que está na fila).\n\n` +
+            `*Outros comandos de documentos:*\n` +
+            `Ex: *{$p}ocrpdf* - Qualquer arquivo (PDF escaneado, imagem, DOCX, PPTX, TXT...) em PDF pesquisável.\n` +
+            `Ex: *{$p}ocr* - Lê o texto de uma imagem ou de um PDF.\n` +
+            `Ex: *{$p}topdf* - DOCX, DOC, ODT, RTF, XLSX, PPTX, ODP, TXT, imagem ou texto digitado em PDF.\n` +
+            `Ex: *{$p}pdfdocx* - PDF em DOCX com o texto editável.\n` +
+            `Ex: *{$p}renomear* Novo nome - Muda o nome de qualquer PDF ou documento.\n` +
+            `Ex: *{$p}upload* - Gera um link para baixar o arquivo (storage.to).\n` +
+            `Use *guia* depois de cada um para ver os detalhes. Ex: *{$p}ocrpdf guia*\n\n` +
+            `Os arquivos gerados mantêm o nome do original.\n` +
+            `*Limites*: 25 MB por arquivo (100 MB para renomear), 200 páginas (30 no OCR). *Obs*: use *proteger/desproteger* no privado para não expor a senha.\n` + privacy,
         msgs: {
             wait: "⏳ Processando seu documento...",
             queued: "⏳ Seu documento entrou na fila (posição {$1}). Já te envio.",
@@ -37,8 +48,9 @@ export const documentTexts = {
             done: "✅ Pronto!",
             extracted: "✅ Pronto! PDF novo com as páginas *{$1}*.",
             split_done: "✅ PDF dividido em {$1} arquivo(s).",
-            session_merge: "📥 *Juntar PDFs*: envie os PDFs agora, um por mensagem, na ordem desejada. Quando terminar, envie *{$p}pdf pronto*. (Expira em 10 minutos.)",
-            session_images: "📥 *Imagens → PDF*: envie as imagens agora, na ordem desejada. Quando terminar, envie *{$p}pdf pronto*. (Expira em 10 minutos.)",
+            merged: "✅ Pronto! {$1} arquivo(s) em um PDF. Para mudar o nome: responda o PDF com *{$p}renomear Novo nome*.",
+            session_merge: "📥 *Juntar PDFs*: envie ou encaminhe os PDFs agora, na ordem desejada. Quando terminar, envie *{$p}pdf pronto* (ou *{$p}pdf pronto Nome do arquivo*). (Expira em 10 minutos.)",
+            session_images: "📥 *Imagens → PDF*: envie as imagens agora, na ordem desejada. Quando terminar, envie *{$p}pdf pronto* (ou *{$p}pdf pronto Nome do arquivo*). (Expira em 10 minutos.)",
             session_added: "📎 Arquivo {$1} recebido.",
             session_cancelled: "✅ Coleta cancelada.",
             session_none: "Nenhuma coleta aberta. Use *{$p}pdf juntar* ou *{$p}pdf fotos*.",
@@ -63,7 +75,7 @@ export const documentTexts = {
         },
     },
     ocrpdf: {
-        guide: `Ex: Responda um *PDF escaneado, imagem, DOCX, DOC, ODT, RTF ou TXT* com *{$p}ocrpdf* - Gera um *PDF pesquisável* (dá para buscar e copiar o texto).\n\n` +
+        guide: `Ex: Responda um *PDF escaneado, imagem, DOCX, DOC, ODT, RTF, PPTX, ODP ou TXT* com *{$p}ocrpdf* - Gera um *PDF pesquisável* (dá para buscar e copiar o texto).\n\n` +
             `Também funciona com o comando na legenda do arquivo.\n\n` +
             `Páginas que já têm texto digital ficam como estão (sem perder qualidade); só as páginas escaneadas passam pelo OCR (português e inglês).\n` +
             `O PDF gerado mantém o nome do arquivo original.\n` +
@@ -71,16 +83,27 @@ export const documentTexts = {
         msgs: {
             done: "✅ PDF pesquisável pronto! OCR em *{$1}* de *{$2}* página(s).",
             done_no_ocr: "✅ Pronto! As {$1} página(s) já tinham texto digital: o PDF já é pesquisável, nenhuma precisou de OCR.",
-            error_need_file: "Responda um *PDF, imagem, DOCX, DOC, ODT, RTF ou TXT* com *{$p}ocrpdf* (ou envie o arquivo com o comando na legenda).",
+            error_need_file: "Responda um *PDF, imagem, DOCX, DOC, ODT, RTF, PPTX, ODP ou TXT* com *{$p}ocrpdf* (ou envie o arquivo com o comando na legenda).",
+        },
+    },
+    renomear: {
+        guide: `Ex: Responda um *PDF* (ou qualquer documento) com *{$p}renomear* Novo nome - Reenvia o arquivo com o nome escolhido; o conteúdo não muda.\n\n` +
+            `Ex: *{$p}renomear* Contrato Assinado 2026 - Vira *Contrato Assinado 2026.pdf* (a extensão é colocada sozinha).\n\n` +
+            `Funciona com qualquer PDF: escaneado, protegido por senha, gerado pelo bot ou enviado por outra pessoa. Também funciona com o comando na legenda do arquivo, e como *{$p}pdf renomear* ou *{$p}pdf nome*.\n` +
+            `*Limite*: 100 MB (renomear não processa o arquivo, por isso aceita arquivos maiores que as outras ferramentas).\n` + privacy,
+        msgs: {
+            done: "✅ Arquivo renomeado para *{$1}*.",
+            error_need_file: "Responda um *PDF* (ou outro documento) com *{$p}renomear Novo nome*.",
+            error_need_name: "Informe o novo nome. Ex: *{$p}renomear Contrato Assinado*",
         },
     },
     topdf: {
-        guide: `Ex: Responda um *DOCX, DOC, ODT, RTF, XLSX ou TXT* com *{$p}topdf* - Converte para PDF.\n\n` +
+        guide: `Ex: Responda um *DOCX, DOC, ODT, RTF, XLSX, PPTX, ODP ou TXT* com *{$p}topdf* - Converte para PDF.\n\n` +
             `Ex: Responda uma *imagem* com *{$p}topdf* - Imagem em PDF (para várias imagens: *{$p}pdf fotos*).\n\n` +
             `Ex: *{$p}topdf* seu texto aqui - Transforma o texto digitado em PDF.\n\n` +
             `*Limite*: 25 MB.\n` + privacy,
         msgs: {
-            error_need_file: "Responda um documento (DOCX, DOC, ODT, RTF, XLSX, TXT) ou uma imagem, ou digite um texto depois do comando.",
+            error_need_file: "Responda um documento (DOCX, DOC, ODT, RTF, XLSX, PPTX, ODP, TXT) ou uma imagem, ou digite um texto depois do comando.",
             already_pdf: "Esse arquivo já é PDF. Veja as ferramentas com *{$p}pdf guia*.",
         },
     },
